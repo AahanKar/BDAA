@@ -135,14 +135,14 @@ with tab_predict:
     m1, m2, m3 = st.columns(3)
     m1.metric("Predicted risk of failure", f"{risk:.1%}")
     m2.metric("Prediction", "Will fail" if predicted_fail else "Will stay alive")
-    m3.metric("What actually happened", "Failed" if actual_fail else "Alive")
+    m3.metric("What actually happened", "Failed that year" if actual_fail else "Not failed that year")
 
     if predicted_fail == actual_fail:
         st.success("The model got this one right.")
     elif predicted_fail:
-        st.warning("False alarm: the model flagged a company that stayed alive.")
+        st.warning("False alarm: the model flagged this year, but the company didn't fail that year.")
     else:
-        st.error("Missed failure: the model did not flag a company that failed.")
+        st.error("Missed failure: the model didn't flag the company's final year before it failed.")
 
     st.markdown(f"**{company}: predicted risk by year**")
     trend = pd.DataFrame(

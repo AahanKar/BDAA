@@ -1,6 +1,6 @@
 import pandas as pd #import pandas library for data manipulation and analysis
 import numpy as np
-df = pd.read_csv("/Users/aahankar/Downloads/american_bankruptcy.csv") # read the CSV file into a DataFrame
+df = pd.read_csv("/Users/aahankar/Documents/BDAA/american_bankruptcy.csv") # read the CSV file into a DataFrame
 
 print(df.shape) #print the shape of the DataFrame (number of rows and columns)
 print(df.head()) #print the first 5 rows of the DataFrame
@@ -16,6 +16,16 @@ print(df.shape)   # should now be (78682, 20)
 
 df["status_label"] = df["status_label"].map({"alive": 0, "failed": 1}) # map the status labels to binary values, 0 being "alive" and 1 being "failed"
 
+HORIZON = 1  # only a failed company's final year counts as "failed"
+
+df["failed_company"] = df["status_label"]  # keep original company-level label
+last_year = df.groupby("company_name")["year"].transform("max")
+df["status_label"] = ((df["failed_company"] == 1) & (df["year"] > last_year - HORIZON)).astype(int)
+
+print(df["status_label"].value_counts())
+
+
+
 print(df["status_label"].value_counts()) #print the count of each unique value in the "status_label" column
 print(df["status_label"].isnull().sum()) #print the number of missing values in the "status_label" column
 
@@ -29,9 +39,9 @@ train_idx, test_idx = next(gss.split(df, groups=df["company_name"])) # use the s
 train_df = df.iloc[train_idx] # create the training set using the generated indices, it is the actual data that will be used to train the model
 test_df = df.iloc[test_idx] # create the test set using the generated indices, it is the actual data that will be used to evaluate the model's performance
 
-X_train = train_df.drop(columns=["company_name", "status_label"]) # create the feature set for training by dropping the "company_name" and "status_label" columns
+X_train = train_df.drop(columns=["company_name", "status_label", "failed_company"]) # create the feature set for training by dropping the "company_name" and "status_label" columns
 y_train = train_df["status_label"] # create the target variable for training by selecting the "status_label" column
-X_test = test_df.drop(columns=["company_name", "status_label"]) # create the feature set for testing by dropping the "company_name" and "status_label" columns
+X_test = test_df.drop(columns=["company_name", "status_label", "failed_company"]) # create the feature set for testing by dropping the "company_name" and "status_label" columns
 y_test = test_df["status_label"] # create the target variable for testing by selecting the "status_label" column
 
 print(X_train.shape, X_test.shape) # print the shapes of the training and test feature sets
