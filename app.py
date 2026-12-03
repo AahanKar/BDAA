@@ -255,11 +255,11 @@ with tab_about:
 **Goal:** use yearly financial data to predict whether a U.S. company will go bankrupt.
 
 **Data:** [American Companies Bankruptcy Prediction](https://www.kaggle.com/datasets/utkarshx27/american-companies-bankruptcy-prediction-dataset)
-on Kaggle: yearly financials for U.S. public companies, 1999–2018. About 6.6% of rows are failed companies.
+on Kaggle: yearly financials for U.S. public companies, 1999–2018. 609 of 8,971 companies (6.8%) eventually failed.
 
 **Method**
 1. Checked the data: no missing values or duplicate rows.
-2. Dropped X16 (identical to X9) and encoded the label (alive = 0, failed = 1).
+2. Dropped X16 (identical to X9) and relabeled the target so only a failed company's final year counts as failed (0.77% of rows).
 3. Split by company (80% train / 20% test) so no company appears in both sets.
 4. Trained logistic regression (with scaling) and a random forest, both with class weights.
 5. Compared them with 5-fold grouped cross-validation, tuned the random forest, and chose a decision threshold.
