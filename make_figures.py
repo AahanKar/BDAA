@@ -85,17 +85,26 @@ with open(os.path.join(HERE, "meta.json")) as f:
     meta = json.load(f)
 FEATURES = meta["features"]
 THRESH = float(meta.get("threshold", 0.5))
-FIN = [c for c in FEATURES if c != "year"]
+LR_FEATURES = meta.get("lr_features", FEATURES)
+FEATURE_NAMES.update(meta.get("labels", {}))
+BEST = meta.get("best_name", "Random forest")
+LRN = meta.get("lr_name", "Logistic regression")
+FIN = [c for c in df.columns if c.startswith("X")]   # raw financial columns
 
 rf = joblib.load(os.path.join(HERE, "rf_model.joblib"))
 lr = joblib.load(os.path.join(HERE, "log_model.joblib"))
 test = pd.read_csv(os.path.join(HERE, "test_data.csv"))
 y_test = test["status_label"].values
 p_rf = rf.predict_proba(test[FEATURES])[:, 1]
-p_lr = lr.predict_proba(test[FEATURES])[:, 1]
+p_lr = lr.predict_proba(test[LR_FEATURES])[:, 1]
 
-rf_imp = pd.Series(rf.feature_importances_, index=FEATURES).drop("year", errors="ignore")
-TOP4 = rf_imp.sort_values(ascending=False).index[:4].tolist()
+if "importances" in meta:
+    rf_imp = pd.Series(meta["importances"]).reindex(FEATURES).fillna(0)
+else:
+    rf_imp = pd.Series(rf.feature_importances_, index=FEATURES)
+rf_imp = rf_imp.drop("year", errors="ignore")
+# Figures 4-5 plot raw dollar columns, so use the most important RAW columns there
+TOP4 = [c for c in rf_imp.sort_values(ascending=False).index if c in FIN][:4]
 
 print(f"Making figures in {OUT}")
 
@@ -198,7 +207,7 @@ save(fig, "fig5_warning_signs.png")
 # Fig 6: Confusion matrices (both models, tuned threshold)
 # ------------------------------------------------------------------
 fig, axes = plt.subplots(1, 2, figsize=(14, 6))
-for ax, (name, p) in zip(axes, [("Logistic regression", p_lr), ("Random forest", p_rf)]):
+for ax, (name, p) in zip(axes, [(LRN, p_lr), (BEST, p_rf)]):
     pred = (p >= THRESH).astype(int)
     cm = confusion_matrix(y_test, pred, labels=[0, 1])
     labels = np.array([[f"{v:,}\n({v / cm[i].sum():.0%} of row)" for v in row]
@@ -221,7 +230,7 @@ save(fig, "fig6_confusion_matrices.png")
 # ------------------------------------------------------------------
 fig, axes = plt.subplots(1, 2, figsize=(15, 6))
 base_rate = y_test.mean()
-for name, p, color in [("Logistic regression", p_lr, C_ALIVE), ("Random forest", p_rf, C_FAIL)]:
+for name, p, color in [(LRN, p_lr, C_ALIVE), (BEST, p_rf, C_FAIL)]:
     prec, rec, _ = precision_recall_curve(y_test, p)
     axes[0].plot(rec, prec, color=color, lw=2,
                  label=f"{name} (AP = {average_precision_score(y_test, p):.3f})")
@@ -257,7 +266,7 @@ sns.lineplot(data=tdf, x="Threshold", y="Score", hue="Metric", lw=2.5,
              palette={"Recall": C_FAIL, "Precision": C_ALIVE, "F1": "#2E2E2E"}, ax=ax)
 ax.axvline(THRESH, ls="--", color="gray")
 ax.text(THRESH + 0.01, 0.95, f"chosen = {THRESH:.2f}", color="gray")
-ax.set(ylim=(0, 1), title="Figure 8. Random forest: the recall vs. precision trade-off")
+ax.set(ylim=(0, 1), title=f"Figure 8. {BEST}: the recall vs. precision trade-off")
 save(fig, "fig8_threshold_tradeoff.png")
 
 # ------------------------------------------------------------------
@@ -266,8 +275,8 @@ save(fig, "fig8_threshold_tradeoff.png")
 fig, axes = plt.subplots(1, 2, figsize=(16, 7))
 top_rf = rf_imp.sort_values().tail(10)
 axes[0].barh([nice(c) for c in top_rf.index], top_rf.values, color=C_FAIL)
-axes[0].set(title="Random forest: feature importance", xlabel="Importance")
-coefs = pd.Series(lr.named_steps["logisticregression"].coef_[0], index=FEATURES)
+axes[0].set(title=f"{BEST}:\nfeature importance", xlabel="Importance")
+coefs = pd.Series(lr.named_steps["logisticregression"].coef_[0], index=LR_FEATURES)
 top_lr = coefs.reindex(coefs.abs().sort_values().index).tail(10)
 axes[1].barh([nice(c) for c in top_lr.index], top_lr.values,
              color=[C_FAIL if v > 0 else C_ALIVE for v in top_lr.values])
@@ -288,7 +297,7 @@ sns.histplot(data=risk, x="Predicted risk", hue="Actual", stat="density", common
              bins=40, element="step", palette={"Failed that year": C_FAIL,
                                                "Not failing that year": C_ALIVE}, ax=ax)
 ax.axvline(THRESH, ls="--", color="gray")
-ax.set_title("Figure 10. Random forest: predicted risk for failed vs. other company-years")
+ax.set_title(f"Figure 10. {BEST}: predicted risk for failed vs. other company-years")
 save(fig, "fig10_risk_distribution.png")
 
 print("Done. Open the 'figures' folder to see the PNGs.")

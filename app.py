@@ -42,7 +42,7 @@ FEATURE_NAMES = {
 
 
 def nice(col):
-    """'X6' -> 'Net income (X6)'."""
+    """'X6' -> 'Net income (X6)'; engineered features get their readable label."""
     name = FEATURE_NAMES.get(col, col)
     return f"{name} ({col})" if col.startswith("X") else name
 
@@ -62,9 +62,8 @@ def load_models():
 @st.cache_data
 def load_test_data():
     df = pd.read_csv("test_data.csv")
-    X = df[FEATURES]
-    df["risk_rf"] = rf.predict_proba(X)[:, 1]
-    df["risk_lr"] = lr.predict_proba(X)[:, 1]
+    df["risk_rf"] = rf.predict_proba(df[FEATURES])[:, 1]
+    df["risk_lr"] = lr.predict_proba(df[LR_FEATURES])[:, 1]
     return df
 
 
@@ -78,13 +77,24 @@ except FileNotFoundError as e:
     )
     st.stop()
 
-FEATURES = meta["features"]
+FEATURES = meta["features"]                       # best model's features
+LR_FEATURES = meta.get("lr_features", FEATURES)   # logistic regression's features
+FEATURE_NAMES.update(meta.get("labels", {}))      # readable names for engineered features
+BEST_NAME = meta.get("best_name", "Random forest (tuned)")
+LR_NAME = meta.get("lr_name", "Logistic regression")
+
+if "importances" in meta:
+    IMPORTANCES = pd.Series(meta["importances"]).reindex(FEATURES).fillna(0)
+else:
+    IMPORTANCES = pd.Series(rf.feature_importances_, index=FEATURES)
+IMPORTANCES = IMPORTANCES.sort_values(ascending=False)
+
 df = load_test_data()
 y_test = df["status_label"]
 
 MODELS = {
-    "Random forest (tuned)": ("risk_rf", rf),
-    "Logistic regression": ("risk_lr", lr),
+    BEST_NAME: ("risk_rf", rf, FEATURES),
+    LR_NAME: ("risk_lr", lr, LR_FEATURES),
 }
 
 # ------------------------------------------------------------------
@@ -92,7 +102,7 @@ MODELS = {
 # ------------------------------------------------------------------
 st.sidebar.title("Settings")
 model_name = st.sidebar.radio("Model", list(MODELS.keys()))
-risk_col, model = MODELS[model_name]
+risk_col, model, model_feats = MODELS[model_name]
 
 default_t = float(round(meta.get("threshold", 0.5) / 0.05) * 0.05)
 threshold = st.sidebar.slider(
@@ -152,11 +162,19 @@ with tab_predict:
     st.line_chart(trend)
 
     with st.expander("What if? Change this company's top financial numbers"):
-        imp = pd.Series(rf.feature_importances_, index=FEATURES).sort_values(ascending=False)
-        top = [f for f in imp.index if f != "year"][:4]
-        st.caption("These are the 4 features the random forest relies on most.")
+        top = []
+        for f in IMPORTANCES.index:
+            if f == "year" or f not in model_feats:
+                continue
+            lo_f, hi_f = np.percentile(df[f], [1, 99])
+            if hi_f > lo_f:
+                top.append(f)
+            if len(top) == 4:
+                break
+        st.caption(f"These are 4 of the features the {BEST_NAME.lower()} relies on most. "
+                   "Changing one doesn't update features calculated from it.")
 
-        edited = row[FEATURES].astype(float).copy()
+        edited = row[model_feats].astype(float).copy()
         cols = st.columns(2)
         for i, feat in enumerate(top):
             lo, hi = np.percentile(df[feat], [1, 99])
@@ -165,7 +183,7 @@ with tab_predict:
                 nice(feat), float(lo), float(hi), current, key=f"whatif_{feat}"
             )
 
-        new_risk = float(model.predict_proba(edited.to_frame().T[FEATURES])[:, 1][0])
+        new_risk = float(model.predict_proba(edited.to_frame().T[model_feats])[:, 1][0])
         st.metric(
             "Predicted risk with your changes",
             f"{new_risk:.1%}",
@@ -198,7 +216,7 @@ with tab_perf:
 
     st.markdown("**All models at this threshold**")
     rows_out = []
-    for name, (col, _) in MODELS.items():
+    for name, (col, _, _) in MODELS.items():
         p = (df[col] >= threshold).astype(int)
         rows_out.append({
             "Model": name,
@@ -233,12 +251,13 @@ with tab_explore:
     st.subheader("Which features matter most?")
     c1, c2 = st.columns(2)
 
-    rf_imp = pd.Series(rf.feature_importances_, index=[nice(f) for f in FEATURES])
-    c1.markdown("**Random forest importance** (higher = more useful)")
-    c1.bar_chart(rf_imp.sort_values(ascending=False).head(10), horizontal=True)
+    best_imp = IMPORTANCES.head(10)
+    best_imp.index = [nice(f) for f in best_imp.index]
+    c1.markdown(f"**{BEST_NAME}: feature importance** (higher = more useful)")
+    c1.bar_chart(best_imp, horizontal=True)
 
     coefs = lr.named_steps["logisticregression"].coef_[0]
-    lr_coef = pd.Series(coefs, index=[nice(f) for f in FEATURES])
+    lr_coef = pd.Series(coefs, index=[nice(f) for f in LR_FEATURES])
     lr_top = lr_coef.reindex(lr_coef.abs().sort_values(ascending=False).index).head(10)
     c2.markdown("**Logistic regression weights** (+ raises risk, − lowers risk)")
     c2.bar_chart(lr_top, horizontal=True)
@@ -261,17 +280,29 @@ on Kaggle: yearly financials for U.S. public companies, 1999–2018. 609 of 8,97
 1. Checked the data: no missing values or duplicate rows.
 2. Dropped X16 (identical to X9) and relabeled the target so only a failed company's final year counts as failed (0.77% of rows).
 3. Split by company (80% train / 20% test) so no company appears in both sets.
-4. Trained logistic regression (with scaling) and a random forest, both with class weights.
-5. Compared them with 5-fold grouped cross-validation, tuned the random forest, and chose a decision threshold.
-6. Tested once on the held-out companies shown in this app.
+4. Built financial ratios (the Altman Z-score ingredients, margins, leverage) and year-over-year trends (growth, changes, loss streaks).
+5. Compared logistic regression, random forest and gradient boosting, with and without the new features, using 5-fold grouped cross-validation.
+6. Compared the best model against the Altman Z-score (1968), the classic bankruptcy formula.
+7. Chose a decision threshold, then tested once on the held-out companies shown in this app.
+8. Ran a time-based test: trained on 1999–2014 and predicted 2015–2018.
 
 **Limitations**
 - Uses only financial data: no industry, management, economy or news.
 - Failures are rare, so some false alarms are expected.
 - Company IDs are anonymized.
-- The split is by company, not by time, so this doesn't test predicting future years.
+- "Final year in the data" stands in for the bankruptcy year, since exact dates aren't given.
 - Many features overlap (EBIT, EBITDA, gross profit), so individual weights should be read with care.
 
 *Student project, not financial advice.*
 """
     )
+
+    tt = meta.get("time_test")
+    if tt:
+        st.subheader("Can it predict the future?")
+        st.markdown(
+            f"Trained only on {tt['train_years']} and tested on {tt['test_years']} "
+            f"({tt['test_failures']} failures): average precision **{tt['avg_precision']:.3f}** "
+            f"vs. {tt['altman_avg_precision']:.3f} for the Altman Z-score and "
+            f"{tt['random_guess']:.3f} for random guessing. ROC AUC **{tt['roc_auc']:.3f}**."
+        )
