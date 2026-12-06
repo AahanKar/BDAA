@@ -1,1 +1,4 @@
 american_bankruptcy.csv
+.agents/
+.DS_Store
+__pycache__/
