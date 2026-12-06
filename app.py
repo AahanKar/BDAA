@@ -170,7 +170,7 @@ with tab_predict:
     st.markdown(f"**{company}: predicted risk by year**")
     trend = pd.DataFrame(
         {"Predicted risk": rows[risk_col].values, "Threshold": threshold},
-        index=rows["year"].values,
+        index=rows["year"].astype(str).values,
     )
     st.line_chart(trend)
 
