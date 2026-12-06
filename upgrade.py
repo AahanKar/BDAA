@@ -7,11 +7,13 @@ What this adds on top of TestRun.py:
   3. The Altman Z-score (1968) as a classic finance baseline to beat
   4. A gradient boosting model (HistGradientBoostingClassifier)
   5. A time-based test: train on 1999-2014, test on 2015-2018
+  6. (switches below) tuned gradient boosting, an RF + GB ensemble, and two
+     robustness checks: without the 'year' feature, and with HORIZON = 2
 
 It also saves the best model for app.py and make_figures.py, and writes
 3 new figures (fig11-fig13) plus model_comparison.csv.
 
-Run (takes ~5-15 minutes):
+Run (takes ~15-30 minutes with all switches on; set them to False to go faster):
   /usr/local/bin/python3 upgrade.py
 """
 
@@ -24,7 +26,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.ensemble import (
+    HistGradientBoostingClassifier, RandomForestClassifier, VotingClassifier,
+)
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -32,7 +36,7 @@ from sklearn.metrics import (
     recall_score, roc_auc_score,
 )
 from sklearn.model_selection import (
-    GroupKFold, GroupShuffleSplit, cross_val_predict, cross_validate,
+    GroupKFold, GroupShuffleSplit, RandomizedSearchCV, cross_val_predict, cross_validate,
 )
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -44,6 +48,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CSV_PATH = os.path.join(HERE, "american_bankruptcy.csv")
 HORIZON = 1            # only a failed company's final year counts as failed
 SEED = 42
+
+# Switches: set to False to skip a step and save time
+RUN_TUNING = True      # random search for better gradient boosting settings (~5-10 min)
+RUN_ENSEMBLE = True    # add an ensemble that averages random forest + gradient boosting
+RUN_CHECKS = True      # robustness checks: without 'year', and HORIZON = 2 (~5-10 min)
+TUNING_ITER = 12       # how many setting combinations the tuning tries
 FIG_DIR = os.path.join(HERE, "figures")
 os.makedirs(FIG_DIR, exist_ok=True)
 
@@ -203,6 +213,43 @@ def make_gb():
                                           class_weight="balanced", early_stopping=False,
                                           random_state=SEED)
 
+def fit_full(model, X, y):
+    """Fit on all the given rows, using every CPU core for random forests."""
+    if isinstance(model, RandomForestClassifier):
+        model.set_params(n_jobs=-1)
+    elif isinstance(model, VotingClassifier):
+        model.set_params(rf__n_jobs=-1)
+    return model.fit(X, y)
+
+# --- Tuning: try random combinations of gradient boosting settings ---
+GB_TUNED = {}
+if RUN_TUNING:
+    print(f"\nTuning gradient boosting: {TUNING_ITER} setting combinations x 5 folds...")
+    search = RandomizedSearchCV(
+        make_gb(),
+        {"learning_rate": [0.02, 0.03, 0.05, 0.08, 0.1],
+         "max_iter": [200, 300, 400, 600],
+         "max_leaf_nodes": [15, 31, 63],
+         "min_samples_leaf": [20, 40, 80, 150],
+         "l2_regularization": [0.0, 0.5, 1.0, 3.0],
+         "max_features": [0.5, 0.8, 1.0]},
+        n_iter=TUNING_ITER, scoring="average_precision", cv=cv,
+        random_state=SEED, n_jobs=-1,
+    )
+    search.fit(train_df[ALL], y_train, groups=groups)
+    GB_TUNED = search.best_params_
+    print(f"  Best settings: {GB_TUNED}")
+    print(f"  Their CV avg precision: {search.best_score_:.3f} "
+          "(a little optimistic: chosen on these same folds)")
+
+def make_gb_tuned():
+    return make_gb().set_params(**GB_TUNED)
+
+# --- Ensemble: average the random forest's and gradient boosting's probabilities ---
+def make_ens():
+    gb = make_gb_tuned() if RUN_TUNING else make_gb()
+    return VotingClassifier([("rf", make_rf()), ("gb", gb)], voting="soft")
+
 CANDIDATES = {
     "Logistic regression (raw)": (make_lr, RAW),
     "Random forest (raw)": (make_rf, RAW),
@@ -210,6 +257,10 @@ CANDIDATES = {
     "Random forest (ratios + trends)": (make_rf, ALL),
     "Gradient boosting (ratios + trends)": (make_gb, ALL),
 }
+if RUN_TUNING:
+    CANDIDATES["Gradient boosting, tuned (ratios + trends)"] = (make_gb_tuned, ALL)
+if RUN_ENSEMBLE:
+    CANDIDATES["Ensemble, RF + GB (ratios + trends)"] = (make_ens, ALL)
 
 # ------------------------------------------------------------------
 # 5. Cross-validation on training data (fair comparison)
@@ -223,7 +274,7 @@ for name, (make, feats) in CANDIDATES.items():
                  "CV avg precision": s["test_average_precision"].mean(),
                  "CV avg precision std": s["test_average_precision"].std(),
                  "CV ROC AUC": s["test_roc_auc"].mean()})
-    print(f"  {name:40s} AP {rows[-1]['CV avg precision']:.3f} "
+    print(f"  {name:44s} AP {rows[-1]['CV avg precision']:.3f} "
           f"(± {rows[-1]['CV avg precision std']:.3f}) | AUC {rows[-1]['CV ROC AUC']:.3f}")
 results = pd.DataFrame(rows).set_index("Model")
 
@@ -249,10 +300,7 @@ print(f"Chosen threshold: {best_t:.2f}")
 # ------------------------------------------------------------------
 fitted, test_probs = {}, {}
 for name, (make, feats) in CANDIDATES.items():
-    m = make()
-    if isinstance(m, RandomForestClassifier):
-        m.set_params(n_jobs=-1)
-    m.fit(train_df[feats], y_train)
+    m = fit_full(make(), train_df[feats], y_train)
     fitted[name] = m
     test_probs[name] = m.predict_proba(test_df[feats])[:, 1]
     results.loc[name, "Test avg precision"] = average_precision_score(y_test, test_probs[name])
@@ -284,10 +332,7 @@ results.round(4).to_csv(os.path.join(HERE, "model_comparison.csv"))
 # 8. Time-based test: train 1999-2014, test 2015-2018
 # ------------------------------------------------------------------
 past, future = df[df["year"] <= 2014], df[df["year"] >= 2015]
-tm = best_make()
-if isinstance(tm, RandomForestClassifier):
-    tm.set_params(n_jobs=-1)
-tm.fit(past[best_feats], past["status_label"])
+tm = fit_full(best_make(), past[best_feats], past["status_label"])
 p_future = tm.predict_proba(future[best_feats])[:, 1]
 pred_future = (p_future >= best_t).astype(int)
 yf = future["status_label"]
@@ -307,6 +352,59 @@ print(f"  {best_name}: AP {time_result['avg_precision']:.3f} | AUC {time_result[
       f"recall {time_result['recall']:.2f} | precision {time_result['precision']:.2f} | "
       f"F1 {time_result['f1']:.2f}")
 print(f"  Altman Z AP {time_result['altman_avg_precision']:.3f} | random guess AP {time_result['random_guess']:.3f}")
+
+# ------------------------------------------------------------------
+# 8b. Robustness checks
+# ------------------------------------------------------------------
+checks = {}
+if RUN_CHECKS:
+    # (a) Does the model need 'year'? Same model, same split, without that one column.
+    no_year = [f for f in best_feats if f != "year"]
+    s = cross_validate(best_make(), train_df[no_year], y_train, groups=groups, cv=cv,
+                       scoring="average_precision", n_jobs=-1)
+    m = fit_full(best_make(), train_df[no_year], y_train)
+    checks["without_year"] = {
+        "cv_avg_precision": float(s["test_score"].mean()),
+        "test_avg_precision": float(average_precision_score(y_test, m.predict_proba(test_df[no_year])[:, 1])),
+        "with_year_cv_avg_precision": float(results.loc[best_name, "CV avg precision"]),
+        "with_year_test_avg_precision": float(results.loc[best_name, "Test avg precision"]),
+    }
+    c = checks["without_year"]
+    print("\nCHECK 1: without the 'year' feature")
+    print(f"  CV AP   {c['with_year_cv_avg_precision']:.3f} with year -> {c['cv_avg_precision']:.3f} without")
+    print(f"  Test AP {c['with_year_test_avg_precision']:.3f} with year -> {c['test_avg_precision']:.3f} without")
+
+    # (b) HORIZON = 2: label a failed company's last TWO years as failures
+    ly = df.groupby("company_name")["year"].transform("max")
+    y2 = ((df["failed_company"] == 1) & (df["year"] > ly - 2)).astype(int)
+    y2_train, y2_test = y2.loc[train_df.index], y2.loc[test_df.index]
+    s = cross_validate(best_make(), train_df[best_feats], y2_train, groups=groups, cv=cv,
+                       scoring=["average_precision", "roc_auc"], n_jobs=-1)
+    m = fit_full(best_make(), train_df[best_feats], y2_train)
+    p2 = m.predict_proba(test_df[best_feats])[:, 1]
+    h1_ap = float(results.loc[best_name, "Test avg precision"])
+    h2_ap = float(average_precision_score(y2_test, p2))
+    checks["horizon_2"] = {
+        "failure_rows": int(y2.sum()),
+        "cv_avg_precision": float(s["test_average_precision"].mean()),
+        "test_avg_precision": h2_ap,
+        "test_roc_auc": float(roc_auc_score(y2_test, p2)),
+        "base_rate": float(y2_test.mean()),
+        "lift": h2_ap / float(y2_test.mean()),
+        "horizon_1_test_avg_precision": h1_ap,
+        "horizon_1_base_rate": float(y_test.mean()),
+        "horizon_1_lift": h1_ap / float(y_test.mean()),
+        "horizon_1_test_roc_auc": float(results.loc[best_name, "Test ROC AUC"]),
+    }
+    c = checks["horizon_2"]
+    print("\nCHECK 2: HORIZON = 2 (predict failure within 2 years)")
+    print(f"  Failure rows: {c['failure_rows']:,} (vs. {int(df['status_label'].sum()):,} with HORIZON = 1)")
+    print(f"  Test AP {c['test_avg_precision']:.3f} (random {c['base_rate']:.3f}, {c['lift']:.0f}x random) | "
+          f"AUC {c['test_roc_auc']:.3f}")
+    print(f"  HORIZON = 1 for comparison: AP {h1_ap:.3f} (random {c['horizon_1_base_rate']:.3f}, "
+          f"{c['horizon_1_lift']:.0f}x random) | AUC {c['horizon_1_test_roc_auc']:.3f}")
+    print("  Compare the AUCs: AP and 'x random' both depend on how common failures are,")
+    print("  and HORIZON = 2 doubles that, so those two numbers aren't comparable across horizons.")
 
 # ------------------------------------------------------------------
 # 9. Which features matter? (permutation importance on the test set)
@@ -390,6 +488,8 @@ meta = {
     "importances": {k: float(v) for k, v in importances.items()},
     "labels": LABELS,
     "time_test": time_result,
+    "checks": checks,
+    "gb_tuned_params": GB_TUNED,
 }
 with open(os.path.join(HERE, "meta.json"), "w") as f:
     json.dump(meta, f, indent=1)

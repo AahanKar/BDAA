@@ -270,14 +270,18 @@ with tab_perf:
                 average_precision_score(y_test, -df["altman_z"]), roc_auc_score(y_test, -df["altman_z"])]
         comp.loc["Random guess"] = [y_test.mean(), 0.5]
 
-    model_aps = comp["Test avg precision"].drop(
-        ["Altman Z-score (1968 formula)", "Random guess"], errors="ignore")
-    best_ap, best_ap_name = model_aps.max(), model_aps.idxmax()
+    # Headline = the model chosen by cross-validation, not the best test score (no cherry-picking)
+    if BEST_NAME in comp.index:
+        best_ap = comp.loc[BEST_NAME, "Test avg precision"]
+    else:
+        best_ap = comp.loc[[n for n in MODELS if n in comp.index], "Test avg precision"].max()
     k1, k2, k3 = st.columns(3)
-    k1.metric("Best model's avg. precision", f"{best_ap:.3f}", help=f"{best_ap_name}")
+    k1.metric("Our model's avg. precision", f"{best_ap:.3f}",
+              help=f"{BEST_NAME}, chosen by cross-validation before the test set was used.")
     if "Altman Z-score (1968 formula)" in comp.index:
         altman_ap = comp.loc["Altman Z-score (1968 formula)", "Test avg precision"]
         k2.metric("Altman Z-score (1968)", f"{altman_ap:.3f}",
+                  delta=f"ours is {best_ap / altman_ap:.0f}× better", delta_color="off",
                   help="The classic bankruptcy formula from finance, scored on the same companies.")
     if "Random guess" in comp.index:
         guess_ap = comp.loc["Random guess", "Test avg precision"]
@@ -356,7 +360,7 @@ on Kaggle: yearly financials for U.S. public companies, 1999–2018. 609 of 8,97
 2. Dropped X16 (identical to X9) and relabeled the target so only a failed company's final year counts as failed (0.77% of rows).
 3. Split by company (80% train / 20% test) so no company appears in both sets.
 4. Built financial ratios (the Altman Z-score ingredients, margins, leverage) and year-over-year trends (growth, changes, loss streaks).
-5. Compared logistic regression, random forest and gradient boosting, with and without the new features, using 5-fold grouped cross-validation.
+5. Compared logistic regression, random forest and gradient boosting, with and without the new features, using 5-fold grouped cross-validation. Tuned gradient boosting with a random search and tested an ensemble that averages the random forest and gradient boosting.
 6. Compared the best model against the Altman Z-score (1968), the classic bankruptcy formula.
 7. Chose a decision threshold, then tested once on the held-out companies shown in this app.
 8. Ran a time-based test: trained on 1999–2014 and predicted 2015–2018.
@@ -371,6 +375,27 @@ on Kaggle: yearly financials for U.S. public companies, 1999–2018. 609 of 8,97
 *Student project, not financial advice.*
 """
     )
+
+    ck = meta.get("checks", {})
+    if ck:
+        st.subheader("Robustness checks")
+        ny = ck.get("without_year")
+        if ny:
+            st.markdown(
+                f"**Without the `year` feature:** test average precision "
+                f"{ny['with_year_test_avg_precision']:.3f} with it vs. **{ny['test_avg_precision']:.3f}** "
+                f"without it (cross-validation: {ny['with_year_cv_avg_precision']:.3f} vs. "
+                f"{ny['cv_avg_precision']:.3f})."
+            )
+        h2 = ck.get("horizon_2")
+        if h2:
+            st.markdown(
+                f"**Predicting failure within 2 years** (instead of 1): {h2['failure_rows']:,} failure rows, "
+                f"ROC AUC **{h2['test_roc_auc']:.3f}** vs. "
+                f"{h2.get('horizon_1_test_roc_auc', float('nan')):.3f} for 1 year; "
+                f"test average precision {h2['test_avg_precision']:.3f} ({h2['lift']:.0f}× random). "
+                "ROC AUC is the fair comparison, because the other scores depend on how common failures are."
+            )
 
     tt = meta.get("time_test")
     if tt:
