@@ -31,6 +31,8 @@ Use yearly financial data to predict if a U.S. company is about to fail (go bank
 9. **Compare 5 models.** Logistic regression and random forest on the raw columns, then logistic regression, random forest, and gradient boosting with the new features, all using 5-fold grouped cross-validation.
 10. **Beat the classic formula.** Compared our models against the **Altman Z-score (1968)**, the standard bankruptcy formula from finance.
 11. **Time-based test.** Trained only on 1999–2014 and predicted 2015–2018, to check whether the model can predict the future.
+12. **Tuning and an ensemble.** Searched 12 combinations of gradient boosting settings, and tested an ensemble that averages the random forest and gradient boosting.
+13. **Robustness checks.** Retrained without the `year` feature, and with a 2-year horizon ("fails within 2 years").
 
 We focus on **recall, precision, and F1** instead of accuracy. A model that always says "alive" gets about 99% accuracy on the test set but catches zero bankruptcies.
 
@@ -47,19 +49,32 @@ We compare models with **average precision** (the area under the precision-recal
 | Logistic regression (raw) | 0.052 | 0.062 | 0.80 |
 | Random forest (raw) | 0.177 | 0.157 | 0.89 |
 | Logistic regression (ratios + trends) | 0.097 | 0.078 | 0.88 |
-| **Random forest (ratios + trends)** | **0.204 ± 0.040** | **0.166** | **0.89** |
-| **Gradient boosting (ratios + trends)** | **0.201 ± 0.053** | **0.195** | **0.90** |
+| Random forest (ratios + trends) | 0.203 ± 0.040 | 0.166 | 0.89 |
+| Gradient boosting (ratios + trends) | 0.201 ± 0.053 | 0.195 | 0.90 |
+| **Gradient boosting, tuned (ratios + trends)** | **0.216 ± 0.044** | **0.165** | **0.91** |
+| Ensemble, RF + GB (ratios + trends) | 0.214 ± 0.045 | 0.181 | 0.91 |
+
+Our main model is **tuned gradient boosting**, chosen because it had the highest cross-validation score, before we looked at the test set.
 
 **What we found:**
 
-- **Feature engineering helped every model.** Adding ratios and trends raised cross-validated average precision for logistic regression (0.052 → 0.097) and the random forest (0.177 → 0.204), and gradient boosting with the new features scored highest on the test set (0.195, about 21× random guessing).
-- **Our models beat the Altman Z-score by a wide margin** (0.195 vs. 0.023). The 1968 formula was built from manufacturing companies, while this data covers every industry over 20 years.
-- **The random forest and gradient boosting are tied** in cross-validation (0.204 vs. 0.201, well within the ± spread). We picked the random forest as the app's main model by its cross-validation score, before looking at the test set.
-- **It predicts the future.** Trained only on 1999–2014, the random forest predicted 2015–2018 with average precision **0.197** (20× random, vs. 0.026 for Altman) and ROC AUC **0.92**. At its threshold it caught **34%** of the 119 failures with **28%** precision (F1 0.31).
+- **It predicts the future.** Trained only on 1999–2014, the model predicted 2015–2018 with average precision **0.284** (about 28× random guessing; Altman scored 0.026) and ROC AUC **0.93**. It caught **43%** of the 119 failures with **29%** precision (F1 0.34).
+- **It beats the classic formula.** On the held-out companies, our model's average precision is 0.165, about **18× random guessing** and **7× the Altman Z-score** (0.023). The 1968 formula was built from manufacturing companies, while this data covers every industry over 20 years.
+- **Feature engineering helped every model.** Adding ratios and trends raised cross-validated average precision for logistic regression (0.052 → 0.097) and the random forest (0.177 → 0.203).
+- **The four tree models are tied.** Their CV scores differ by less than the ± spread, and their test scores (0.165–0.195) vary within the noise you'd expect from only 139 test failures. Tuning and the ensemble didn't produce a real improvement over the simpler models.
 
-At its tuned threshold (0.28), the random forest catches 15% of test failures with 18% precision (F1 0.17). Moving the threshold trades catching more failures for more false alarms, which you can try in the app.
+At its tuned threshold (0.89), the main model catches 17% of test failures with 23% precision (F1 0.20). The threshold is high because class weights push this model's probabilities up. Lowering it catches more failures at the cost of more false alarms, which you can try in the app.
 
-**Most important features (random forest, ratios + trends):** market value / liabilities, year, liabilities / assets, years in the data, current liabilities, market value growth, net income, the Altman Z-score, return on assets, and working capital / assets. Four of these are Altman Z-score ingredients or the Z-score itself.
+### Robustness checks
+
+| Check | Result | What it means |
+|---|---|---|
+| Remove the `year` feature | Test avg. precision 0.165 → 0.162 (CV 0.216 → 0.202) | The model isn't relying on which years had recessions |
+| Predict failure within 2 years instead of 1 | ROC AUC 0.882 vs. 0.905 for 1 year | A 1-year horizon works better, so we kept it |
+
+ROC AUC is the fair comparison across horizons, because average precision depends on how common failures are, and a 2-year horizon doubles them (1,203 failure rows instead of 609).
+
+**Most important features (tuned gradient boosting):** market value / liabilities, year, net income, years in the data, working capital / assets, current liabilities, liabilities / assets, market value growth, the Altman Z-score, and the current ratio.
 
 <details>
 <summary>Version 1 results (raw columns only, <code>TestRun.py</code>)</summary>
@@ -116,13 +131,13 @@ streamlit run app.py
 | File | What it is |
 |---|---|
 | `TestRun.py` | Version 1 pipeline: cleaning, relabeling, splitting, training, evaluation, and tuning on the raw columns |
-| `upgrade.py` | Version 2 pipeline: ratios, trends, Altman Z-score, gradient boosting, and the time-based test. **Run this one to rebuild the app's models.** |
+| `upgrade.py` | Version 2 pipeline: ratios, trends, Altman Z-score, gradient boosting, tuning, the ensemble, the time-based test, and the robustness checks. **Run this one to rebuild the app's models.** Switches at the top turn the slow steps off. |
 | `model_comparison.csv` | Cross-validation and test scores for every model |
 | `make_figures.py` | Makes the presentation figures in `figures/` |
 | `app.py` | Streamlit app |
 | `rf_model.joblib`, `log_model.joblib` | Trained models |
 | `test_data.csv` | Held-out test companies used by the app |
-| `meta.json` | Decision threshold, feature lists, feature importance, and time-based test results |
+| `meta.json` | Decision threshold, feature lists, feature importance, time-based test, robustness checks, and tuned settings |
 | `rf_feature_importance.csv`, `lr_coefficients.csv` | Feature importance results |
 
 The original Kaggle CSV is not included. Download it from the link above and put it in this folder to rerun `upgrade.py` or `make_figures.py`.
@@ -132,10 +147,11 @@ The original Kaggle CSV is not included. Download it from the link above and put
 - Only uses financial data, so it doesn't account for things like industry, management, the economy, or news
 - Failures are very rare (0.77% of rows), so even the best model gives a lot of false alarms
 - "Final year in the data" is our stand-in for the bankruptcy year, since the dataset doesn't give exact dates
-- The threshold was tuned for the random forest, so it doesn't show logistic regression at its best
+- The threshold was tuned for the main model, so it doesn't show logistic regression at its best
 - Company names are anonymized, so predictions can't be checked against real events
-- **Year** is the 2nd most important feature, so the model partly learns which years had more bankruptcies (like 2001 and 2008). The time-based test suggests this doesn't hurt predicting new years, but it may not hold in a very different economy
-- The random forest and gradient boosting weren't heavily tuned in version 2, so there's likely room to improve
+- **Year** is the 2nd most important feature. Removing it barely changes the score, but the model may still behave differently in a very different economy
+- The test set has only 139 failures, so differences in average precision of about 0.03 between models are within noise
+- The tuned model's cross-validation score is slightly optimistic, because its settings were chosen on those same folds. Its test score is the unbiased one
 - Many features overlap (EBIT, EBITDA, gross profit), so individual logistic regression weights should be read carefully
 
 *This is a student project and not financial advice.*
