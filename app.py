@@ -288,9 +288,10 @@ with tab_perf:
         [chart_df["Model"].str.contains("Altman"), chart_df["Model"].eq("Random guess"),
          chart_df["Model"].str.contains("ratios")],
         ["Altman Z-score", "Random guess", "Ratios + trends"], default="Raw columns")
+    order = chart_df.sort_values("Test avg precision", ascending=False)["Model"].tolist()
     bars = alt.Chart(chart_df).mark_bar().encode(
         x=alt.X("Test avg precision:Q", title="Average precision on test companies (higher is better)"),
-        y=alt.Y("Model:N", sort="-x", title=None),
+        y=alt.Y("Model:N", sort=order, title=None, axis=alt.Axis(labelLimit=400)),
         color=alt.Color("Group:N", scale=alt.Scale(
             domain=["Ratios + trends", "Raw columns", "Altman Z-score", "Random guess"],
             range=["#E07B39", "#9AA5B1", "#3B6FB6", "#6B7280"]), legend=alt.Legend(title=None,
@@ -302,7 +303,7 @@ with tab_perf:
     st.altair_chart((bars + labels).properties(height=40 * len(chart_df) + 40))
 
     show_cols = [c for c in ["CV avg precision", "Test avg precision", "Test ROC AUC"] if c in comp]
-    st.dataframe(comp[show_cols].style.format("{:.3f}", na_rep="—"))
+    st.dataframe(comp[show_cols].map(lambda v: "—" if pd.isna(v) else f"{v:.3f}"))
 
     tt = meta.get("time_test")
     if tt:
