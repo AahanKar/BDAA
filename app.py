@@ -10,11 +10,15 @@ Run locally:  streamlit run app.py
 
 import json
 
+import altair as alt
 import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
-from sklearn.metrics import confusion_matrix, f1_score, precision_score, recall_score
+from sklearn.metrics import (
+    average_precision_score, confusion_matrix, f1_score, precision_score, recall_score,
+    roc_auc_score,
+)
 
 st.set_page_config(page_title="Bankruptcy Risk Predictor", layout="wide")
 
@@ -57,6 +61,15 @@ def load_models():
     with open("meta.json") as f:
         meta = json.load(f)
     return rf, lr, meta
+
+
+@st.cache_data
+def load_comparison():
+    """Scores for every model from upgrade.py (None if the file isn't there)."""
+    try:
+        return pd.read_csv("model_comparison.csv", index_col="Model")
+    except FileNotFoundError:
+        return None
 
 
 @st.cache_data
@@ -237,6 +250,67 @@ with tab_perf:
         "The baseline scores high accuracy while catching zero failures, which is "
         "why we judge models on recall and F1 instead."
     )
+
+    # ---- Threshold-free comparison (doesn't depend on the slider) ----
+    st.subheader("How well each model ranks risk (all thresholds)")
+    st.caption(
+        "Average precision is the area under the precision-recall curve: it scores how well a "
+        "model ranks failing companies above healthy ones across every possible threshold. "
+        "Random guessing scores about the failure rate."
+    )
+    comp = load_comparison()
+    if comp is None:
+        comp = pd.DataFrame(
+            {"Test avg precision": [average_precision_score(y_test, df[c]) for c, _, _ in MODELS.values()],
+             "Test ROC AUC": [roc_auc_score(y_test, df[c]) for c, _, _ in MODELS.values()]},
+            index=list(MODELS.keys()),
+        )
+        if "altman_z" in df:
+            comp.loc["Altman Z-score (1968 formula)"] = [
+                average_precision_score(y_test, -df["altman_z"]), roc_auc_score(y_test, -df["altman_z"])]
+        comp.loc["Random guess"] = [y_test.mean(), 0.5]
+
+    model_aps = comp["Test avg precision"].drop(
+        ["Altman Z-score (1968 formula)", "Random guess"], errors="ignore")
+    best_ap, best_ap_name = model_aps.max(), model_aps.idxmax()
+    k1, k2, k3 = st.columns(3)
+    k1.metric("Best model's avg. precision", f"{best_ap:.3f}", help=f"{best_ap_name}")
+    if "Altman Z-score (1968 formula)" in comp.index:
+        altman_ap = comp.loc["Altman Z-score (1968 formula)", "Test avg precision"]
+        k2.metric("Altman Z-score (1968)", f"{altman_ap:.3f}",
+                  help="The classic bankruptcy formula from finance, scored on the same companies.")
+    if "Random guess" in comp.index:
+        guess_ap = comp.loc["Random guess", "Test avg precision"]
+        k3.metric("Times better than random", f"{best_ap / guess_ap:.0f}×")
+
+    chart_df = comp.reset_index(names="Model")
+    chart_df["Group"] = np.select(
+        [chart_df["Model"].str.contains("Altman"), chart_df["Model"].eq("Random guess"),
+         chart_df["Model"].str.contains("ratios")],
+        ["Altman Z-score", "Random guess", "Ratios + trends"], default="Raw columns")
+    bars = alt.Chart(chart_df).mark_bar().encode(
+        x=alt.X("Test avg precision:Q", title="Average precision on test companies (higher is better)"),
+        y=alt.Y("Model:N", sort="-x", title=None),
+        color=alt.Color("Group:N", scale=alt.Scale(
+            domain=["Ratios + trends", "Raw columns", "Altman Z-score", "Random guess"],
+            range=["#E07B39", "#9AA5B1", "#3B6FB6", "#6B7280"]), legend=alt.Legend(title=None,
+                                                                                orient="bottom")),
+        tooltip=["Model", alt.Tooltip("Test avg precision:Q", format=".3f")],
+    )
+    labels = bars.mark_text(align="left", dx=4).encode(
+        text=alt.Text("Test avg precision:Q", format=".3f"), color=alt.value("#888888"))
+    st.altair_chart((bars + labels).properties(height=40 * len(chart_df) + 40))
+
+    show_cols = [c for c in ["CV avg precision", "Test avg precision", "Test ROC AUC"] if c in comp]
+    st.dataframe(comp[show_cols].style.format("{:.3f}", na_rep="—"))
+
+    tt = meta.get("time_test")
+    if tt:
+        st.markdown(
+            f"**Predicting the future:** trained only on {tt['train_years']}, the {BEST_NAME.lower()} "
+            f"predicted {tt['test_years']} with average precision **{tt['avg_precision']:.3f}** "
+            f"(vs. {tt['altman_avg_precision']:.3f} for Altman) and ROC AUC **{tt['roc_auc']:.3f}**."
+        )
 
 # ------------------------------------------------------------------
 # Tab 3: Explore
